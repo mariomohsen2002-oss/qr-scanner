@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
+<title>سكانر الحضور</title>
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
+<style>
+  :root { --bg:#ffffff; --fg:#1b1f23; --muted:#6b7280; --card:#f3f4f6; --ok:#15803d; --warn:#b45309; --err:#b91c1c; --btn:#2563eb; --btnfg:#fff; }
+  @media (prefers-color-scheme: dark) { :root { --bg:#0f1419; --fg:#e8eaed; --muted:#9aa0a6; --card:#1b2229; --ok:#4ade80; --warn:#fbbf24; --err:#f87171; --btn:#3b82f6; } }
+  * { box-sizing: border-box; }
+  body { margin:0; padding:16px; background:var(--bg); color:var(--fg); font-family:system-ui,-apple-system,"Segoe UI",Tahoma,sans-serif; }
+  h1 { font-size:18px; margin:0 0 4px; }
+  .sub { color:var(--muted); font-size:13px; margin-bottom:14px; }
+  .count { background:var(--card); border-radius:12px; padding:12px; text-align:center; font-size:15px; margin-bottom:12px; }
+  .count b { font-size:24px; }
+  button.main { width:100%; padding:16px; font-size:17px; border:0; border-radius:12px; background:var(--btn); color:var(--btnfg); font-weight:600; }
+  button.main:active { opacity:.85; }
+  #state { text-align:center; color:var(--muted); font-size:13px; margin:10px 0; min-height:18px; }
+  ul { list-style:none; padding:0; margin:12px 0 0; }
+  li { background:var(--card); border-radius:10px; padding:10px 12px; margin-bottom:8px; display:flex; justify-content:space-between; align-items:center; gap:8px; font-size:14px; }
+  li.ok { border-inline-start:4px solid var(--ok); } li.dup { border-inline-start:4px solid var(--warn); } li.err { border-inline-start:4px solid var(--err); }
+  li small { color:var(--muted); display:block; }
+  li button { border:1px solid var(--muted); background:transparent; color:var(--fg); border-radius:8px; padding:6px 10px; font-size:13px; }
+</style>
+</head>
+<body>
+<h1 id="title">تحضير المحاضرة</h1>
+<div class="sub">وجّه الكاميرا على QR الدكتور، والتحضير بيتسجل تلقائي.</div>
+<div class="count">تم تحضير <b id="cnt">0</b> في الجلسة دي</div>
+<button class="main" id="go">📷 ابدأ المسح</button>
+<div id="state"></div>
+<ul id="log"></ul>
+<script>
+(function () {
+  var tg = window.Telegram && window.Telegram.WebApp;
+  var q = new URLSearchParams(location.search);
+  var LEC = q.get("lec"), API = q.get("api");
+  var initData = tg ? tg.initData : "";
+  var scanning = false, count = 0, lastCode = "", lastAt = 0;
+  var stateEl = document.getElementById("state"), logEl = document.getElementById("log"), goBtn = document.getElementById("go");
+  document.getElementById("title").textContent = "تحضير المحاضرة " + (LEC || "");
+  if (tg) { tg.ready(); tg.expand(); }
+
+  function setState(t) { stateEl.textContent = t || ""; }
+  function haptic(type) { try { tg.HapticFeedback.notificationOccurred(type); } catch (e) {} }
+  function addLog(kind, text, sub, row) {
+    var li = document.createElement("li"); li.className = kind;
+    var d = document.createElement("div"); d.textContent = text;
+    if (sub) { var s = document.createElement("small"); s.textContent = sub; d.appendChild(s); }
+    li.appendChild(d);
+    if (kind === "ok" && row) {
+      var b = document.createElement("button"); b.textContent = "↩️ تراجع";
+      b.onclick = function () { b.disabled = true; call("webundo", {row: row}).then(function (r) { if (r.ok) { li.className = "dup"; b.remove(); count = Math.max(0, count - 1); document.getElementById("cnt").textContent = count; } else { b.disabled = false; setState(r.msg || "فشل التراجع"); } }); };
+      li.appendChild(b);
+    }
+    logEl.insertBefore(li, logEl.firstChild);
+    while (logEl.children.length > 15) logEl.removeChild(logEl.lastChild);
+  }
+  function call(action, extra) {
+    if (!API || !initData) return Promise.resolve({ok: false, msg: "افتح السكانر من زر «📷 مسح QR بالكاميرا» جوه البوت."});
+    var u = new URL(API);
+    u.searchParams.set("action", action); u.searchParams.set("lec", LEC); u.searchParams.set("initData", initData);
+    Object.keys(extra || {}).forEach(function (k) { u.searchParams.set(k, extra[k]); });
+    return fetch(u.toString()).then(function (r) { return r.json(); }).catch(function () { return {ok: false, msg: "مفيش اتصال بالسيرفر، حاول تاني."}; });
+  }
+  function reopen() { if (scanning) setTimeout(openScanner, 900); }
+  function onCode(text) {
+    var code = String(text || "").trim(), now = Date.now();
+    if (code === lastCode && now - lastAt < 3000) { reopen(); return true; }
+    lastCode = code; lastAt = now;
+    setState("⏳ جاري التسجيل...");
+    call("webscan", {qr: code}).then(function (r) {
+      if (r.ok && r.status === "ok") { count++; document.getElementById("cnt").textContent = count; haptic("success"); addLog("ok", "✅ " + r.name, "مجموعة " + r.group, r.row); }
+      else if (r.ok) { haptic("warning"); addLog("dup", "⚠️ " + r.msg, ""); }
+      else { haptic("error"); addLog("err", "❌ " + (r.msg || "فشل"), ""); }
+      setState(""); reopen();
+    });
+    return true;   // يقفل نافذة المسح، وبعدها نفتحها تاني تلقائي
+  }
+  function openScanner() {
+    if (!tg || !tg.showScanQrPopup) { setState("الكاميرا مش مدعومة في نسخة تليجرام دي. حدّث التطبيق."); scanning = false; goBtn.textContent = "📷 ابدأ المسح"; return; }
+    try { tg.showScanQrPopup({text: "وجّه الكاميرا على QR الدكتور"}, onCode); } catch (e) { setState("تعذّر فتح الكاميرا."); scanning = false; }
+  }
+  if (tg && tg.onEvent) tg.onEvent("scanQrPopupClosed", function () { scanning = false; goBtn.textContent = "📷 كمّل المسح"; });
+  goBtn.onclick = function () { scanning = true; goBtn.textContent = "📷 جاري المسح..."; openScanner(); };
+})();
+</script>
+</body>
+</html>
